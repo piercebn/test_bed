@@ -280,6 +280,12 @@ class RAGService:
                 f"历史推理：\n{scratchpad}\n\n"
                 f"请开始第{step}步。\n{format_instructions}"
             )
+            
+            # 记录发送的提示词
+            trace_lines.append(f"=== Step {step} 发送的提示词 ===")
+            trace_lines.append(prompt)
+            trace_lines.append("=" * 50)
+            
             try:
                 if self.api_type == "openai":
                     text = self._call_openai_api(prompt, model)
@@ -302,7 +308,9 @@ class RAGService:
                 break
 
             # 记录模型输出
-            trace_lines.append(f"Step {step} 模型输出:\n{text}")
+            trace_lines.append(f"=== Step {step} 模型响应 ===")
+            trace_lines.append(text)
+            trace_lines.append("=" * 50)
 
             # 解析动作
             finish_match = finish_pattern.search(text)
@@ -350,6 +358,12 @@ class RAGService:
             f"观察：\n{summary_context}\n\n"
             f"请直接输出答案，不要再输出思维过程。"
         )
+        
+        # 记录最终总结的提示词
+        trace_lines.append("=== 最终总结提示词 ===")
+        trace_lines.append(final_prompt)
+        trace_lines.append("=" * 50)
+        
         try:
             if self.api_type == "openai":
                 answer = self._call_openai_api(final_prompt, model)
@@ -367,6 +381,11 @@ class RAGService:
                     answer = final_resp.json().get("response", "生成回答失败")
         except requests.exceptions.RequestException as e:
             answer = f"❌ 调用API失败: {str(e)}"
+        
+        # 记录最终答案
+        trace_lines.append("=== 最终总结响应 ===")
+        trace_lines.append(answer)
+        trace_lines.append("=" * 50)
         trace_lines.append("系统: 未检测到FINISH，已进行自动总结。")
         return answer, "\n\n".join(trace_lines)
 

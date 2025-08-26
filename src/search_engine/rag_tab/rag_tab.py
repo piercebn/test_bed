@@ -89,8 +89,10 @@ def build_rag_tab(index_service):
                 
                 processing_info = gr.Textbox(
                     label="处理信息",
-                    lines=2,
-                    interactive=False
+                    lines=4,
+                    max_lines=8,
+                    interactive=False,
+                    show_copy_button=True
                 )
         
         # 4. 提示词展示

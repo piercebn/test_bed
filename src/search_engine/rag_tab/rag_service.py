@@ -3,30 +3,81 @@
 """
 RAG服务模块
 基于现有的倒排索引和TF-IDF实现检索增强生成
+支持 Ollama 本地部署和 OpenAI 兼容的 API 接口
 """
 
 import json
 import re
 import requests
+import os
 from typing import List, Dict, Tuple, Optional, Any
 from datetime import datetime
+
+# 尝试导入 OpenAI 客户端
+try:
+    from openai import OpenAI
+    HAS_OPENAI = True
+except ImportError:
+    HAS_OPENAI = False
+    print("⚠️ openai 包未安装，只能使用 Ollama 方式")
 
 class RAGService:
     """RAG服务：基于倒排索引的检索增强生成"""
     
-    def __init__(self, index_service, ollama_url: str = "http://localhost:11434"):
+    def __init__(self, 
+                 index_service, 
+                 api_type: str = "ollama",
+                 ollama_url: str = "http://localhost:11434",
+                 api_key: Optional[str] = None,
+                 base_url: Optional[str] = None,
+                 default_model: Optional[str] = None):
         """
         初始化RAG服务
         
         Args:
             index_service: 索引服务实例
-            ollama_url: Ollama服务URL
+            api_type: API类型 ("ollama" 或 "openai")
+            ollama_url: Ollama服务URL (当api_type为ollama时使用)
+            api_key: API密钥 (当api_type为openai时使用)
+            base_url: API基础URL (当api_type为openai时使用)
+            default_model: 默认模型名称
         """
         self.index_service = index_service
+        self.api_type = api_type.lower()
         self.ollama_url = ollama_url
-        self.default_model = "llama3.1:8b"
         
-    def check_ollama_connection(self) -> Tuple[bool, str]:
+        # API 配置
+        if self.api_type == "openai":
+            if not HAS_OPENAI:
+                raise ValueError("使用 OpenAI API 需要安装 openai 包: pip install openai")
+            
+            self.api_key = api_key or os.environ.get("DASHSCOPE_API_KEY") or os.environ.get("OPENAI_API_KEY")
+            self.base_url = base_url or os.environ.get("OPENAI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+            
+            print(f"🔑 [RAG-Config] API密钥: {self.api_key[:15] if self.api_key else 'None'}...")
+            print(f"🌐 [RAG-Config] 基础URL: {self.base_url}")
+            
+            if not self.api_key:
+                raise ValueError("使用 OpenAI API 需要设置 api_key 或环境变量 DASHSCOPE_API_KEY/OPENAI_API_KEY")
+            
+            # 初始化 OpenAI 客户端
+            self.openai_client = OpenAI(
+                api_key=self.api_key,
+                base_url=self.base_url
+            )
+            self.default_model = default_model or os.environ.get("LLM_MODEL", "qwen-plus")
+        else:
+            # Ollama 配置
+            self.default_model = default_model or "llama3.1:8b"
+        
+    def check_connection(self) -> Tuple[bool, str]:
+        """检查API连接状态"""
+        if self.api_type == "openai":
+            return self._check_openai_connection()
+        else:
+            return self._check_ollama_connection()
+    
+    def _check_ollama_connection(self) -> Tuple[bool, str]:
         """检查Ollama连接状态"""
         try:
             response = requests.get(f"{self.ollama_url}/api/tags", timeout=5)
@@ -39,17 +90,47 @@ class RAGService:
         except requests.exceptions.RequestException as e:
             return False, f"❌ Ollama连接失败: {str(e)}"
     
+    def _check_openai_connection(self) -> Tuple[bool, str]:
+        """检查OpenAI API连接状态"""
+        try:
+            # 尝试调用一个简单的API来测试连接
+            test_messages = [{"role": "user", "content": "test"}]
+            completion = self.openai_client.chat.completions.create(
+                model=self.default_model,
+                messages=test_messages,
+                max_tokens=1,
+                temperature=0
+            )
+            return True, f"✅ OpenAI API连接成功！\n使用模型: {self.default_model}\nAPI地址: {self.base_url}"
+        except Exception as e:
+            return False, f"❌ OpenAI API连接失败: {str(e)}"
+    
+    # 保持向后兼容
+    def check_ollama_connection(self) -> Tuple[bool, str]:
+        """检查Ollama连接状态（向后兼容方法）"""
+        return self.check_connection()
+    
     def get_available_models(self) -> List[str]:
         """获取可用的模型列表"""
-        try:
-            response = requests.get(f"{self.ollama_url}/api/tags", timeout=5)
-            if response.status_code == 200:
-                models = response.json().get("models", [])
-                return [model["name"] for model in models]
-            else:
+        if self.api_type == "openai":
+            # 返回支持的在线模型列表
+            return ["qwen-plus", "qwen-turbo", "qwen-max"]
+        else:
+            # Ollama模型列表
+            try:
+                response = requests.get(f"{self.ollama_url}/api/tags", timeout=5)
+                if response.status_code == 200:
+                    models = response.json().get("models", [])
+                    ollama_models = [model["name"] for model in models]
+                    # 添加常见的本地模型选项
+                    common_models = ["llama3.1:8b", "llama3.2:1b", "qwen2.5:7b", "qwen2.5-coder:latest"]
+                    # 合并并去重
+                    all_models = list(set(ollama_models + common_models))
+                    return all_models if all_models else [self.default_model]
+                else:
+                    return [self.default_model]
+            except:
                 return [self.default_model]
-        except:
-            return [self.default_model]
     
     def retrieve_documents(self, query: str, top_k: int = 5) -> List[Tuple[str, float, str]]:
         """
@@ -73,7 +154,7 @@ class RAGService:
     
     def generate_answer(self, query: str, context: str, model: Optional[str] = None) -> str:
         """
-        使用Ollama生成回答
+        生成回答
         
         Args:
             query: 用户查询
@@ -96,8 +177,15 @@ class RAGService:
 
 请用中文回答："""
         
+        # 根据API类型调用不同的接口
+        if self.api_type == "openai":
+            return self._call_openai_api(prompt, model)
+        else:
+            return self._call_ollama_api(prompt, model)
+    
+    def _call_ollama_api(self, prompt: str, model: str) -> str:
+        """调用Ollama API"""
         try:
-            # 调用Ollama API
             response = requests.post(
                 f"{self.ollama_url}/api/generate",
                 json={
@@ -117,6 +205,27 @@ class RAGService:
         except requests.exceptions.RequestException as e:
             return f"❌ 调用Ollama失败: {str(e)}"
     
+    def _call_openai_api(self, prompt: str, model: str) -> str:
+        """调用OpenAI兼容API"""
+        try:
+            messages = [
+                {"role": "user", "content": prompt}
+            ]
+            
+            completion = self.openai_client.chat.completions.create(
+                model=model,
+                messages=messages,
+                temperature=0.2,
+                stream=False
+            )
+            
+            return completion.choices[0].message.content
+            
+        except Exception as e:
+            error_msg = f"OpenAI API调用异常: {str(e)}"
+            print(f"❌ [RAG] {error_msg}")
+            return f"ERROR: {error_msg}"
+    
     def generate_answer_with_prompt(self, prompt: str, model: Optional[str] = None) -> str:
         """
         直接使用提示词生成回答
@@ -131,26 +240,11 @@ class RAGService:
         if model is None:
             model = self.default_model
             
-        try:
-            # 调用Ollama API
-            response = requests.post(
-                f"{self.ollama_url}/api/generate",
-                json={
-                    "model": model,
-                    "prompt": prompt,
-                    "stream": False
-                },
-                timeout=30
-            )
-            
-            if response.status_code == 200:
-                result = response.json()
-                return result.get("response", "生成回答失败")
-            else:
-                return f"❌ 生成回答失败，状态码: {response.status_code}"
-                
-        except requests.exceptions.RequestException as e:
-            return f"❌ 调用Ollama失败: {str(e)}"
+        # 根据API类型调用不同的接口
+        if self.api_type == "openai":
+            return self._call_openai_api(prompt, model)
+        else:
+            return self._call_ollama_api(prompt, model)
     
     def _react_reasoning(self, query: str, model: Optional[str], retrieval_enabled: bool, top_k: int = 5, max_steps: int = 5) -> Tuple[str, str]:
         """
@@ -187,15 +281,22 @@ class RAGService:
                 f"请开始第{step}步。\n{format_instructions}"
             )
             try:
-                resp = requests.post(
-                    f"{self.ollama_url}/api/generate",
-                    json={"model": model, "prompt": prompt, "stream": False},
-                    timeout=60
-                )
-                if resp.status_code != 200:
-                    trace_lines.append(f"系统: 模型调用失败，状态码 {resp.status_code}")
-                    break
-                text = resp.json().get("response", "").strip()
+                if self.api_type == "openai":
+                    text = self._call_openai_api(prompt, model)
+                    if text.startswith("ERROR:"):
+                        trace_lines.append(f"系统: 模型调用失败 {text}")
+                        break
+                    text = text.strip()
+                else:
+                    resp = requests.post(
+                        f"{self.ollama_url}/api/generate",
+                        json={"model": model, "prompt": prompt, "stream": False},
+                        timeout=60
+                    )
+                    if resp.status_code != 200:
+                        trace_lines.append(f"系统: 模型调用失败，状态码 {resp.status_code}")
+                        break
+                    text = resp.json().get("response", "").strip()
             except requests.exceptions.RequestException as e:
                 trace_lines.append(f"系统: 模型调用异常 {str(e)}")
                 break
@@ -250,17 +351,22 @@ class RAGService:
             f"请直接输出答案，不要再输出思维过程。"
         )
         try:
-            final_resp = requests.post(
-                f"{self.ollama_url}/api/generate",
-                json={"model": model, "prompt": final_prompt, "stream": False},
-                timeout=60
-            )
-            if final_resp.status_code != 200:
-                answer = f"❌ 多步推理总结失败，状态码: {final_resp.status_code}"
+            if self.api_type == "openai":
+                answer = self._call_openai_api(final_prompt, model)
+                if answer.startswith("ERROR:"):
+                    answer = f"❌ 多步推理总结失败: {answer}"
             else:
-                answer = final_resp.json().get("response", "生成回答失败")
+                final_resp = requests.post(
+                    f"{self.ollama_url}/api/generate",
+                    json={"model": model, "prompt": final_prompt, "stream": False},
+                    timeout=60
+                )
+                if final_resp.status_code != 200:
+                    answer = f"❌ 多步推理总结失败，状态码: {final_resp.status_code}"
+                else:
+                    answer = final_resp.json().get("response", "生成回答失败")
         except requests.exceptions.RequestException as e:
-            answer = f"❌ 调用Ollama失败: {str(e)}"
+            answer = f"❌ 调用API失败: {str(e)}"
         trace_lines.append("系统: 未检测到FINISH，已进行自动总结。")
         return answer, "\n\n".join(trace_lines)
 
@@ -343,12 +449,21 @@ class RAGService:
     def get_stats(self) -> Dict[str, Any]:
         """获取RAG服务统计信息"""
         index_stats = self.index_service.get_stats()
-        ollama_connected, ollama_status = self.check_ollama_connection()
+        api_connected, api_status = self.check_connection()
         
-        return {
-            "ollama_connected": ollama_connected,
-            "ollama_status": ollama_status,
-            "ollama_url": self.ollama_url,
+        stats = {
+            "api_type": self.api_type,
+            "api_connected": api_connected,
+            "api_status": api_status,
             "available_models": self.get_available_models(),
+            "default_model": self.default_model,
             "index_stats": index_stats
-        } 
+        }
+        
+        if self.api_type == "ollama":
+            stats["ollama_url"] = self.ollama_url
+        else:
+            stats["base_url"] = self.base_url
+            stats["has_api_key"] = bool(self.api_key)
+        
+        return stats

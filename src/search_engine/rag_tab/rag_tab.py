@@ -26,14 +26,22 @@ def build_rag_tab(index_service):
         支持三种模式：直连LLM / 检索增强（RAG）/ 多步推理（ReAct）。
         """)
         
-        # 1. 连接状态检查
+        # 1. API连接方式选择和状态检查
         with gr.Row():
-            check_connection_btn = gr.Button("🔍 检查API连接", variant="secondary")
-            connection_status = gr.Textbox(
-                label="连接状态",
-                value="点击检查连接状态",
-                interactive=False
-            )
+            with gr.Column(scale=1):
+                api_type_radio = gr.Radio(
+                    choices=["ollama", "openai"],
+                    value="ollama",
+                    label="API连接方式",
+                    info="选择使用本地Ollama还是在线OpenAI兼容API"
+                )
+            with gr.Column(scale=2):
+                check_connection_btn = gr.Button("🔍 检查API连接", variant="secondary")
+                connection_status = gr.Textbox(
+                    label="连接状态",
+                    value="点击检查连接状态",
+                    interactive=False
+                )
         
         # 2. 查询界面
         with gr.Row():
@@ -128,56 +136,69 @@ def build_rag_tab(index_service):
                 )
     
     # 事件处理函数
-    def get_rag_service_for_model(model: str):
-        """根据模型选择获取对应的RAG服务"""
-        online_models = ["qwen-plus", "qwen-turbo", "qwen-max"]
-        
-        if model in online_models:
-            # 使用在线API
+    def update_models_by_api_type(api_type: str):
+        """根据API类型更新模型列表"""
+        if api_type == "openai":
+            return gr.Dropdown(
+                choices=["qwen-plus", "qwen-turbo", "qwen-max"],
+                value="qwen-plus",
+                label="选择模型"
+            )
+        else:  # ollama
             try:
+                ollama_service = RAGService(index_service, api_type="ollama")
+                models = ollama_service.get_available_models()
+                return gr.Dropdown(
+                    choices=models,
+                    value=models[0] if models else "llama3.1:8b",
+                    label="选择模型"
+                )
+            except:
+                return gr.Dropdown(
+                    choices=["llama3.1:8b", "llama3.2:1b", "qwen2.5:7b", "qwen2.5-coder:latest"],
+                    value="llama3.1:8b",
+                    label="选择模型"
+                )
+    
+    def check_connection_by_type(api_type: str):
+        """根据API类型检查连接"""
+        try:
+            if api_type == "openai":
+                temp_service = RAGService(index_service, api_type="openai")
+            else:
+                temp_service = RAGService(index_service, api_type="ollama")
+            
+            connected, status = temp_service.check_connection()
+            
+            # 更新当前服务实例
+            current_rag_service["service"] = temp_service
+            
+            return status
+        except Exception as e:
+            return f"❌ 初始化{api_type}服务失败: {str(e)}"
+    
+    def get_rag_service_for_model(model: str, api_type: str):
+        """根据模型选择和API类型获取对应的RAG服务"""
+        try:
+            if api_type == "openai":
                 return RAGService(
                     index_service, 
                     api_type="openai",
                     default_model=model
                 )
-            except Exception as e:
-                print(f"❌ 初始化在线API失败: {e}")
-                # 降级到ollama
-                return current_rag_service["service"]
-        else:
-            # 使用本地ollama
-            if current_rag_service["service"].api_type != "ollama":
-                current_rag_service["service"] = RAGService(index_service, api_type="ollama")
+            else:
+                return RAGService(index_service, api_type="ollama")
+        except Exception as e:
+            print(f"❌ 初始化{api_type}服务失败: {e}")
+            # 降级到当前服务
             return current_rag_service["service"]
-    
-    def check_connection():
-        """检查当前API连接"""
-        connected, status = current_rag_service["service"].check_connection()
-        return status
-    
-    def refresh_model_list():
-        """刷新模型列表"""
-        # 获取ollama模型
-        ollama_service = RAGService(index_service, api_type="ollama")
-        ollama_models = []
-        try:
-            ollama_models = ollama_service.get_available_models()
-        except:
-            ollama_models = ["llama3.1:8b", "llama3.2:1b", "qwen2.5:7b", "qwen2.5-coder:latest"]
-        
-        # 在线模型
-        online_models = ["qwen-plus", "qwen-turbo", "qwen-max"]
-        
-        # 合并模型列表
-        all_models = ollama_models + online_models
-        return gr.Dropdown(choices=all_models, value=all_models[0] if all_models else "llama3.1:8b")
     
     def get_rag_stats():
         """获取RAG服务统计信息"""
         return current_rag_service["service"].get_stats()
     
-    def process_rag_query(query: str, top_k: int, model: str, retrieval_enabled_flag: bool, multi_step_flag: bool):
-        """处理RAG查询"""
+    def process_rag_query(query: str, top_k: int, model: str, retrieval_enabled_flag: bool, multi_step_flag: bool, api_type: str):
+        """处理RAG查询（带API类型选择）"""
         if not query.strip():
             return (
                 "请输入您的问题",
@@ -188,8 +209,8 @@ def build_rag_tab(index_service):
             )
         
         try:
-            # 根据模型选择获取对应的RAG服务
-            selected_rag_service = get_rag_service_for_model(model)
+            # 根据API类型和模型获取对应的RAG服务
+            selected_rag_service = get_rag_service_for_model(model, api_type)
             
             # 更新当前服务实例
             current_rag_service["service"] = selected_rag_service
@@ -240,24 +261,28 @@ def build_rag_tab(index_service):
             )
     
     # 绑定事件
+    # API类型变化时更新模型列表
+    api_type_radio.change(
+        fn=update_models_by_api_type,
+        inputs=[api_type_radio],
+        outputs=[model_dropdown]
+    )
+    
+    # 检查连接时使用选择的API类型
     check_connection_btn.click(
-        fn=check_connection,
+        fn=check_connection_by_type,
+        inputs=[api_type_radio],
         outputs=[connection_status]
     )
     
+    # 执行查询时传入API类型
     rag_query_btn.click(
         fn=process_rag_query,
-        inputs=[query_input, top_k_slider, model_dropdown, retrieval_enabled, multi_step_enabled],
+        inputs=[query_input, top_k_slider, model_dropdown, retrieval_enabled, multi_step_enabled, api_type_radio],
         outputs=[answer_output, processing_info, retrieved_docs, context_output, prompt_display]
     )
     
     # 页面加载时获取统计信息
     stats_display.value = get_rag_stats()
-    
-    # 定期刷新模型列表
-    check_connection_btn.click(
-        fn=refresh_model_list,
-        outputs=[model_dropdown]
-    )
     
     return gr.Column() 

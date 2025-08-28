@@ -149,7 +149,7 @@ class KnowledgeGraph:
     
     def search_entities(self, query: str, limit: int = 10) -> List[Dict[str, Any]]:
         """
-        搜索实体
+        搜索实体（支持分词）
         
         Args:
             query: 搜索查询
@@ -158,30 +158,52 @@ class KnowledgeGraph:
         Returns:
             List[Dict]: 匹配的实体列表
         """
-        query = query.lower()
+        import jieba
+        
+        # 对查询进行分词处理
+        query_words = jieba.lcut(query.lower())
+        # 过滤停用词和短词
+        stop_words = {'的', '了', '在', '是', '我', '有', '和', '就', '不', '人', '都', '一', '一个', '上', '也', '很', '到', '说', '要', '去', '你', '会', '着', '没有', '看', '好', '自己', '这', '什么'}
+        query_words = [word for word in query_words if len(word) > 1 and word not in stop_words]
+        
         matches = []
         
         for node in self.graph.nodes():
             node_data = self.graph.nodes[node]
+            node_lower = node.lower()
+            description_lower = node_data.get("description", "").lower()
             
-            # 名称匹配
-            if query in node.lower():
-                score = 1.0 if query == node.lower() else 0.8
+            max_score = 0.0
+            
+            # 1. 完整查询匹配（最高优先级）
+            if query.lower() in node_lower:
+                max_score = max(max_score, 1.0 if query.lower() == node_lower else 0.9)
+            elif query.lower() in description_lower:
+                max_score = max(max_score, 0.7)
+            
+            # 2. 分词匹配
+            for word in query_words:
+                # 实体名称匹配
+                if word in node_lower:
+                    score = 0.8 if word == node_lower else 0.6
+                    max_score = max(max_score, score)
+                # 描述匹配
+                elif word in description_lower:
+                    max_score = max(max_score, 0.4)
+            
+            # 3. 多词匹配加分
+            if len(query_words) > 1:
+                matched_words = sum(1 for word in query_words if word in node_lower or word in description_lower)
+                if matched_words > 1:
+                    max_score += 0.1 * (matched_words - 1)  # 每多匹配一个词加0.1分
+            
+            if max_score > 0:
                 matches.append({
                     "entity": node,
                     "type": node_data.get("entity_type", "未分类"),
                     "description": node_data.get("description", ""),
                     "doc_count": node_data.get("doc_count", 0),
-                    "score": score
-                })
-            # 描述匹配
-            elif query in node_data.get("description", "").lower():
-                matches.append({
-                    "entity": node,
-                    "type": node_data.get("entity_type", "未分类"),
-                    "description": node_data.get("description", ""),
-                    "doc_count": node_data.get("doc_count", 0),
-                    "score": 0.6
+                    "score": min(max_score, 1.0)  # 确保分数不超过1.0
                 })
         
         # 按分数排序

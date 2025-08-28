@@ -116,6 +116,19 @@ class IndexService:
         # 目前只支持TF-IDF检索
         return self.index_service.search(query, top_k)
     
+    def kg_search(self, query: str, top_k: int = 10) -> List[Tuple[str, float, str]]:
+        """
+        知识图谱检索文档
+        
+        Args:
+            query: 查询字符串
+            top_k: 返回结果数量
+            
+        Returns:
+            List[Tuple[str, float, str]]: (doc_id, score, reason)
+        """
+        return self.kg_retrieval_service.knowledge_graph.graph_retrieval(query, top_k)
+    
     def retrieve(self, query: str, top_k: int = 20) -> List[str]:
         """检索文档ID列表"""
         return self.index_service.search_doc_ids(query, top_k)

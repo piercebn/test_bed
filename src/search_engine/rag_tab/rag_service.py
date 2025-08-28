@@ -132,25 +132,189 @@ class RAGService:
             except:
                 return [self.default_model]
     
-    def retrieve_documents(self, query: str, top_k: int = 5) -> List[Tuple[str, float, str]]:
+    def retrieve_documents(self, query: str, top_k: int = 5, use_kg: bool = False, kg_weight: float = 0.3) -> List[Tuple[str, float, str]]:
         """
-        使用倒排索引检索相关文档
+        使用倒排索引检索相关文档（支持知识图谱增强）
         
         Args:
             query: 查询字符串
             top_k: 返回top_k个文档
+            use_kg: 是否使用知识图谱增强
+            kg_weight: 知识图谱结果权重
             
         Returns:
             List[Tuple[str, float, str]]: (doc_id, score, content)
         """
         try:
-            # 使用现有的索引服务进行检索
-            results = self.index_service.search(query, top_k)
-            print(f"📖 检索到 {len(results)} 个相关文档")
-            return results
+            if not use_kg or not hasattr(self.index_service, 'kg_retrieval_service'):
+                # 传统检索
+                results = self.index_service.search(query, top_k)
+                print(f"📖 传统检索到 {len(results)} 个相关文档")
+                return results
+            
+            # 知识图谱增强检索
+            return self._retrieve_documents_with_kg(query, top_k, kg_weight)
+            
         except Exception as e:
             print(f"❌ 文档检索失败: {e}")
             return []
+    
+    def _retrieve_documents_with_kg(self, query: str, top_k: int = 5, kg_weight: float = 0.3) -> List[Tuple[str, float, str]]:
+        """
+        使用知识图谱增强的文档检索
+        
+        Args:
+            query: 查询字符串
+            top_k: 返回文档数量
+            kg_weight: 知识图谱结果权重
+            
+        Returns:
+            List[Tuple[str, float, str]]: 检索结果
+        """
+        print(f"🧠 启用知识图谱增强检索，权重: {kg_weight}")
+        
+        # 1. 传统倒排索引检索
+        traditional_results = self.index_service.search(query, top_k * 2)
+        print(f"📖 传统检索到 {len(traditional_results)} 个文档")
+        
+        # 2. 知识图谱检索
+        kg_results = self.index_service.kg_search(query, top_k * 2)
+        print(f"🕸️ 知识图谱检索到 {len(kg_results)} 个文档")
+        
+        # 3. 融合排序
+        merged_results = self._merge_retrieval_results(traditional_results, kg_results, kg_weight, top_k)
+        print(f"🔀 融合后返回 {len(merged_results)} 个文档")
+        
+        return merged_results
+    
+    def _merge_retrieval_results(self, traditional_results: List[Tuple[str, float, str]], 
+                               kg_results: List[Tuple[str, float, str]], 
+                               kg_weight: float, top_k: int) -> List[Tuple[str, float, str]]:
+        """
+        融合传统检索和知识图谱检索结果
+        
+        Args:
+            traditional_results: 传统检索结果
+            kg_results: 知识图谱检索结果
+            kg_weight: 知识图谱权重
+            top_k: 返回结果数量
+            
+        Returns:
+            List[Tuple[str, float, str]]: 融合后的结果
+        """
+        # 构建文档分数字典
+        doc_scores = {}
+        doc_contents = {}
+        doc_reasons = {}
+        
+        # 处理传统检索结果
+        for doc_id, score, content in traditional_results:
+            doc_scores[doc_id] = score * (1 - kg_weight)
+            doc_contents[doc_id] = content
+            doc_reasons[doc_id] = ["TF-IDF匹配"]
+        
+        # 处理知识图谱结果
+        for doc_id, score, reason in kg_results:
+            if doc_id in doc_scores:
+                # 文档已存在，累加分数
+                doc_scores[doc_id] += score * kg_weight
+                doc_reasons[doc_id].append(f"知识图谱: {reason}")
+            else:
+                # 新文档，获取内容
+                content = self.index_service.get_document(doc_id)
+                if content:
+                    doc_scores[doc_id] = score * kg_weight
+                    doc_contents[doc_id] = content
+                    doc_reasons[doc_id] = [f"知识图谱: {reason}"]
+        
+        # 排序并返回
+        sorted_docs = sorted(doc_scores.items(), key=lambda x: x[1], reverse=True)
+        
+        results = []
+        for doc_id, final_score in sorted_docs[:top_k]:
+            content = doc_contents.get(doc_id, "")
+            reason_text = "; ".join(doc_reasons.get(doc_id, []))
+            # 在内容末尾添加检索原因说明
+            enhanced_content = f"{content}\n\n[检索原因: {reason_text}]"
+            results.append((doc_id, final_score, enhanced_content))
+        
+        return results
+    
+    def _build_enhanced_context(self, retrieved_docs: List[Tuple[str, float, str]], query: str) -> str:
+        """
+        使用知识图谱增强的上下文构建
+        
+        Args:
+            retrieved_docs: 检索到的文档列表
+            query: 原始查询
+            
+        Returns:
+            str: 增强后的上下文
+        """
+        context_parts = []
+        
+        # 1. 传统文档上下文
+        for i, (doc_id, score, content) in enumerate(retrieved_docs, 1):
+            context_parts.append(f"文档{i} (ID: {doc_id}, 相关度: {score:.4f}):\n{content}")
+        
+        # 2. 知识图谱补充信息
+        # 2. 知识图谱补充信息
+        try:
+            if hasattr(self.index_service, 'kg_retrieval_service'):
+                kg = self.index_service.kg_retrieval_service.knowledge_graph
+                print(f"🧠 [KG-Context] 开始构建知识图谱上下文，查询: {query}")
+                
+                entities = kg.search_entities(query, limit=5)
+                print(f"🧠 [KG-Context] 找到 {len(entities)} 个相关实体")
+                
+                if entities:
+                    kg_context = "\n=== 🧠 相关知识图谱信息 ===\n"
+                    for entity_info in entities[:3]:
+                        entity = entity_info["entity"]
+                        entity_type = entity_info.get('type', 'unknown')
+                        score = entity_info.get('score', 0.0)
+                        
+                        print(f"🧠 [KG-Context] 处理实体: {entity} ({entity_type})")
+                        
+                        entity_desc = f"• **{entity}** ({entity_type}, 相关度: {score:.3f})"
+                        
+                        # 添加描述信息
+                        if entity_info.get('description'):
+                            entity_desc += f"\n  描述: {entity_info['description']}"
+                        
+                        # 添加关系信息
+                        try:
+                            relations = kg.get_entity_relations(entity)
+                            if relations and relations.get('outgoing'):
+                                rel_info = []
+                                for rel in relations['outgoing'][:3]:
+                                    rel_info.append(f"{rel['predicate']} → {rel['target']}")
+                                if rel_info:
+                                    entity_desc += f"\n  关系: {'; '.join(rel_info)}"
+                        except Exception as rel_e:
+                            print(f"🧠 [KG-Context] 获取关系失败: {rel_e}")
+                        
+                        kg_context += entity_desc + "\n\n"
+                    
+                    kg_context += "=== 知识图谱信息结束 ===\n"
+                    context_parts.append(kg_context)
+                    print(f"✅ [KG-Context] 知识图谱上下文构建成功，长度: {len(kg_context)}")
+                else:
+                    # 即使没有找到实体，也添加一个说明
+                    kg_context = f"\n=== 🧠 知识图谱分析 ===\n• 未找到与'{query}'直接相关的实体\n• 系统将基于传统检索结果回答\n=== 知识图谱分析结束 ===\n"
+                    context_parts.append(kg_context)
+                    print(f"⚠️ [KG-Context] 未找到相关实体，添加说明信息")
+            else:
+                print(f"❌ [KG-Context] 知识图谱未初始化")
+        except Exception as e:
+            print(f"❌ [KG-Context] 构建知识图谱上下文失败: {e}")
+            import traceback
+            traceback.print_exc()
+            # 添加错误信息到上下文
+            error_context = f"\n=== 🧠 知识图谱状态 ===\n• 知识图谱处理出现异常: {str(e)}\n=== 知识图谱状态结束 ===\n"
+            context_parts.append(error_context)
+        
+        return "\n\n".join(context_parts)
     
     def generate_answer(self, query: str, context: str, model: Optional[str] = None) -> str:
         """
@@ -246,7 +410,7 @@ class RAGService:
         else:
             return self._call_ollama_api(prompt, model)
     
-    def _react_reasoning(self, query: str, model: Optional[str], retrieval_enabled: bool, top_k: int = 5, max_steps: int = 5) -> Tuple[str, str]:
+    def _react_reasoning(self, query: str, model: Optional[str], retrieval_enabled: bool, top_k: int = 5, max_steps: int = 5, use_kg: bool = False, kg_weight: float = 0.3) -> Tuple[str, str]:
         """
         ReAct风格多步推理：Thought -> Action(SEARCH/FINISH) -> Observation，循环直到FINISH或步数上限。
         返回 (final_answer, trace_text)
@@ -323,15 +487,18 @@ class RAGService:
             if search_match:
                 search_query = search_match.group(1).strip()
                 if retrieval_enabled:
-                    # 执行检索
-                    docs = self.retrieve_documents(search_query, top_k=top_k)
+                    # 执行检索（支持知识图谱增强）
+                    kg_available = hasattr(self.index_service, 'kg_retrieval_service') and self.index_service.kg_retrieval_service.knowledge_graph.graph.number_of_nodes() > 0
+                    final_use_kg = use_kg and kg_available  # 只有用户启用且知识图谱可用时才使用
+                    docs = self.retrieve_documents(search_query, top_k=top_k, use_kg=final_use_kg, kg_weight=kg_weight)
+                    
                     if not docs:
                         observation = "未检索到相关文档。"
                     else:
-                        # 只取前3条，避免上下文过长
+                        # 取前5条文档，确保包含核心定义文档
                         obs_parts = []
-                        for i, (doc_id, score, content) in enumerate(docs[:3], 1):
-                            snippet = content[:400]
+                        for i, (doc_id, score, content) in enumerate(docs[:5], 1):
+                            snippet = content[:300]  # 稍微缩短片段长度以容纳更多文档
                             obs_parts.append(f"[{i}] id={doc_id} score={score:.4f} snippet={snippet}")
                         observation = "\n".join(obs_parts)
                     observations.append(observation)
@@ -389,7 +556,7 @@ class RAGService:
         trace_lines.append("系统: 未检测到FINISH，已进行自动总结。")
         return answer, "\n\n".join(trace_lines)
 
-    def rag_query(self, query: str, top_k: int = 5, model: Optional[str] = None, retrieval_enabled: bool = True, multi_step: bool = False) -> Dict[str, Any]:
+    def rag_query(self, query: str, top_k: int = 5, model: Optional[str] = None, retrieval_enabled: bool = True, multi_step: bool = False, use_kg: bool = False, kg_weight: float = 0.3) -> Dict[str, Any]:
         """
         执行RAG查询
         
@@ -399,6 +566,8 @@ class RAGService:
             model: 使用的模型
             retrieval_enabled: 是否开启检索增强
             multi_step: 是否开启多步推理
+            use_kg: 是否使用知识图谱增强
+            kg_weight: 知识图谱权重
             
         Returns:
             Dict: 包含检索结果和生成答案的字典
@@ -423,13 +592,23 @@ class RAGService:
         retrieved_docs = []
         context = ""
         if retrieval_enabled:
-            retrieved_docs = self.retrieve_documents(query, top_k)
+            # 使用传入的知识图谱开关参数，并检查知识图谱是否真正可用
+            kg_available = hasattr(self.index_service, 'kg_retrieval_service') and self.index_service.kg_retrieval_service.knowledge_graph.graph.number_of_nodes() > 0
+            final_use_kg = use_kg and kg_available  # 只有用户启用且知识图谱可用时才使用
+            
+            retrieved_docs = self.retrieve_documents(query, top_k, use_kg=final_use_kg, kg_weight=kg_weight)
+            
             # 即使未检索到文档，也继续，让模型直接回答或多步推理
             if retrieved_docs:
-                context_parts = []
-                for i, (doc_id, score, content) in enumerate(retrieved_docs, 1):
-                    context_parts.append(f"文档{i} (ID: {doc_id}, 相关度: {score:.4f}):\n{content}")
-                context = "\n\n".join(context_parts)
+                if final_use_kg:
+                    # 使用知识图谱增强的上下文构建
+                    context = self._build_enhanced_context(retrieved_docs, query)
+                else:
+                    # 传统上下文构建
+                    context_parts = []
+                    for i, (doc_id, score, content) in enumerate(retrieved_docs, 1):
+                        context_parts.append(f"文档{i} (ID: {doc_id}, 相关度: {score:.4f}):\n{content}")
+                    context = "\n\n".join(context_parts)
 
         # 2) 生成回答：多步推理优先，否则普通单步回答
         if multi_step:
@@ -437,7 +616,9 @@ class RAGService:
                 query=query,
                 model=model,
                 retrieval_enabled=retrieval_enabled,
-                top_k=top_k
+                top_k=top_k,
+                use_kg=use_kg,
+                kg_weight=kg_weight
             )
             prompt_used = trace_text  # 将完整推理轨迹回显
         else:

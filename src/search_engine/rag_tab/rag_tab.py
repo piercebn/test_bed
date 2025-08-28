@@ -77,6 +77,21 @@ def build_rag_tab(index_service):
                         value=False
                     )
                 
+                with gr.Row():
+                    kg_enabled = gr.Checkbox(
+                        label="启用知识图谱增强",
+                        value=True,
+                        info="使用知识图谱补充检索结果"
+                    )
+                    kg_weight_slider = gr.Slider(
+                        minimum=0.0,
+                        maximum=1.0,
+                        value=0.3,
+                        step=0.1,
+                        label="知识图谱权重",
+                        info="知识图谱结果在最终排序中的权重"
+                    )
+                
                 rag_query_btn = gr.Button("🚀 执行查询", variant="primary")
                 
             with gr.Column(scale=1):
@@ -197,8 +212,8 @@ def build_rag_tab(index_service):
         """获取RAG服务统计信息"""
         return current_rag_service["service"].get_stats()
     
-    def process_rag_query(query: str, top_k: int, model: str, retrieval_enabled_flag: bool, multi_step_flag: bool, api_type: str):
-        """处理RAG查询（带API类型选择）"""
+    def process_rag_query(query: str, top_k: int, model: str, retrieval_enabled_flag: bool, multi_step_flag: bool, api_type: str, kg_enabled_flag: bool, kg_weight: float):
+        """处理RAG查询（带API类型选择和知识图谱增强）"""
         if not query.strip():
             return (
                 "请输入您的问题",
@@ -217,6 +232,24 @@ def build_rag_tab(index_service):
             
             print(f"🤖 [RAG-Query] 使用模型: {model}")
             print(f"🔧 [RAG-Query] API类型: {selected_rag_service.api_type}")
+            print(f"🧠 [RAG-Query] 知识图谱增强: {kg_enabled_flag}, 权重: {kg_weight}")
+            
+            # 临时修改检索方法以支持知识图谱参数
+            original_retrieve = selected_rag_service.retrieve_documents
+            def enhanced_retrieve(query, top_k, use_kg=None, kg_weight_param=None, **kwargs):
+                # 使用界面设置的参数，如果调用时没有指定的话
+                final_use_kg = use_kg if use_kg is not None else kg_enabled_flag
+                final_kg_weight = kg_weight_param if kg_weight_param is not None else kg_weight
+                
+                # 如果RAG服务支持知识图谱增强，使用增强方法
+                if hasattr(selected_rag_service, 'retrieve_documents_with_kg') and final_use_kg:
+                    return selected_rag_service.retrieve_documents_with_kg(
+                        query, top_k, use_kg=final_use_kg, kg_weight=final_kg_weight
+                    )
+                else:
+                    # 否则使用传统检索方法，但要调用原始方法并传递所有参数
+                    return original_retrieve(query, top_k, use_kg=final_use_kg, kg_weight=final_kg_weight)
+            selected_rag_service.retrieve_documents = enhanced_retrieve
             
             # 执行RAG查询（带开关）
             result = selected_rag_service.rag_query(
@@ -224,8 +257,13 @@ def build_rag_tab(index_service):
                 top_k=top_k,
                 model=model,
                 retrieval_enabled=retrieval_enabled_flag,
-                multi_step=multi_step_flag
+                multi_step=multi_step_flag,
+                use_kg=kg_enabled_flag,
+                kg_weight=kg_weight
             )
+            
+            # 恢复原始方法
+            selected_rag_service.retrieve_documents = original_retrieve
             
             # 构建检索结果表格
             retrieved_table = []
@@ -236,9 +274,14 @@ def build_rag_tab(index_service):
             
             # 构建处理信息
             api_info = f"API类型: {selected_rag_service.api_type}"
+            kg_info = f"知识图谱: {'启用' if kg_enabled_flag else '禁用'}"
+            if kg_enabled_flag:
+                kg_info += f" (权重: {kg_weight})"
+            
             processing_info = f"""处理时间: {result.get('processing_time', 0):.2f}秒
 使用模型: {result.get('model_used', 'unknown')}
 {api_info}
+{kg_info}
 检索文档数: {len(result.get('retrieved_docs', []))}"""
             
             return (
@@ -275,10 +318,10 @@ def build_rag_tab(index_service):
         outputs=[connection_status]
     )
     
-    # 执行查询时传入API类型
+    # 执行查询时传入API类型和知识图谱参数
     rag_query_btn.click(
         fn=process_rag_query,
-        inputs=[query_input, top_k_slider, model_dropdown, retrieval_enabled, multi_step_enabled, api_type_radio],
+        inputs=[query_input, top_k_slider, model_dropdown, retrieval_enabled, multi_step_enabled, api_type_radio, kg_enabled, kg_weight_slider],
         outputs=[answer_output, processing_info, retrieved_docs, context_output, prompt_display]
     )
     

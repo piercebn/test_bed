@@ -125,15 +125,15 @@ def main():
         
         if num_records < 10:
             print("⚠️  建议至少生成10条记录以确保数据质量")
-        num_records = 10
+            num_records = 10
     
-    print(f"\n🔄 正在生成 {num_records} 条演示数据...")
+        print(f"\n🔄 正在生成 {num_records} 条演示数据...")
     
-    # 生成数据
+        # 生成数据
         demo_data = generate_realistic_ctr_data(num_records)
     
-    # 保存数据
-    save_demo_data(demo_data)
+        # 保存数据
+        save_demo_data(demo_data)
     
         # 统计信息
         total_clicks = sum(record['clicked'] for record in demo_data)
@@ -159,13 +159,13 @@ def main():
         else:
             print("⚠️  数据多样性不足，建议生成更多数据")
         
-    print("\n💡 使用说明:")
+        print("\n💡 使用说明:")
         print("1. 启动UI界面: python ui/ui_interface.py")
-    print("2. 查看历史记录，确认数据已加载")
-    print("3. 点击'训练CTR模型'按钮")
-    print("4. 观察特征权重和模型性能")
-    
-    print("\n🎉 演示数据生成完成！")
+        print("2. 查看历史记录，确认数据已加载")
+        print("3. 点击'训练CTR模型'按钮")
+        print("4. 观察特征权重和模型性能")
+        
+        print("\n🎉 演示数据生成完成！")
         
     except ValueError:
         print("❌ 请输入有效的数字")

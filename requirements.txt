@@ -20,6 +20,9 @@ openai>=1.0.0
 # For Word2Vec
 gensim>=4.3.0
 
+# For dataset downloading and processing
+datasets>=2.0.0
+
 # For Wide & Deep CTR Model (Optional)
 # If not installed, the system will fall back to Logistic Regression.
 tensorflow>=2.13.0

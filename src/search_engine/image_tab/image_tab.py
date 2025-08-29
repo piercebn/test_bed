@@ -16,7 +16,7 @@ def upload_and_add_image(image_service, image_file, description="", tags=""):
     """上传并添加图片到索引"""
     try:
         if image_file is None:
-            return "❌ 请选择要上传的图片", None, []
+            return "❌ 请选择要上传的图片", None, [], create_image_dropdown([])
         
         # 解析标签
         tag_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
@@ -34,10 +34,13 @@ def upload_and_add_image(image_service, image_file, description="", tags=""):
         # 刷新图片列表
         all_images = get_all_images_list(image_service)
         
-        return f"✅ 图片上传成功！\nID: {image_id}\n描述: {description}\n标签: {', '.join(tag_list)}", image_file, all_images
+        # 获取下拉列表选项
+        choices = get_image_choices(all_images)
+        
+        return f"✅ 图片上传成功！\nID: {image_id}\n描述: {description}\n标签: {', '.join(tag_list)}", image_file, all_images, create_image_dropdown(choices)
         
     except Exception as e:
-        return f"❌ 上传图片失败: {str(e)}", None, []
+        return f"❌ 上传图片失败: {str(e)}", None, [], create_image_dropdown([])
 
 def search_images_by_image(image_service, query_image, top_k=10):
     """图搜图功能"""
@@ -145,6 +148,33 @@ def get_all_images_list(image_service):
         print(f"❌ 获取图片列表失败: {e}")
         return []
 
+def get_image_choices(images_data):
+    """从图片列表中提取文件名和ID作为下拉列表的选项"""
+    choices = []
+    for row in images_data:
+        # 格式：图片名称 (ID)
+        display_name = f"{row[0]}"  # row[0]是图片名称
+        value = row[-1]  # 值为图片ID
+        choices.append((display_name, value))
+    
+    # 添加调试信息
+    print(f"生成下拉列表选项: {len(choices)} 项")
+    if choices:
+        print(f"选项示例: {choices[:2]}")
+    
+    return choices
+
+def create_image_dropdown(choices, label="选择要删除的图片"):
+    """创建图片选择下拉列表组件"""
+    return gr.Dropdown(
+        label=label,
+        choices=choices,
+        multiselect=True,
+        interactive=True,
+        allow_custom_value=False,
+        value=[]  # 确保没有预选值
+    )
+
 def get_image_stats(image_service):
     """获取图片统计信息"""
     try:
@@ -193,13 +223,61 @@ def delete_selected_image(image_service, selected_data):
     except Exception as e:
         return f"❌ 删除图片失败: {str(e)}", []
 
+def delete_images_by_ids(image_service, image_ids):
+    """根据图片ID列表删除图片"""
+    try:
+        if not image_ids or len(image_ids) == 0:
+            return "❌ 请选择要删除的图片", [], create_image_dropdown([])
+        
+        success_count = 0
+        failed_count = 0
+        failed_ids = []
+        
+        # 循环删除选中的图片
+        for image_id in image_ids:
+            try:
+                if image_service.delete_image(image_id):
+                    success_count += 1
+                else:
+                    failed_count += 1
+                    failed_ids.append(image_id)
+            except Exception as e:
+                failed_count += 1
+                failed_ids.append(f"{image_id}({str(e)})")
+        
+        # 刷新图片列表
+        updated_list = get_all_images_list(image_service)
+        choices = get_image_choices(updated_list)
+        
+        # 生成结果消息
+        if success_count > 0 and failed_count == 0:
+            return f"✅ 成功删除 {success_count} 张图片", updated_list, create_image_dropdown(choices)
+        elif success_count > 0 and failed_count > 0:
+            return f"⚠️ 部分删除成功: {success_count} 张成功, {failed_count} 张失败\n失败ID: {', '.join(failed_ids)}", updated_list, create_image_dropdown(choices)
+        else:
+            return f"❌ 删除失败: {failed_count} 张图片\n失败ID: {', '.join(failed_ids)}", [], create_image_dropdown([])
+            
+    except Exception as e:
+        return f"❌ 删除图片失败: {str(e)}", [], create_image_dropdown([])
+
 def clear_all_images(image_service):
     """清空所有图片"""
     try:
         image_service.clear_index()
-        return "✅ 所有图片已清空", []
+        return "✅ 所有图片已清空", [], create_image_dropdown([])
     except Exception as e:
-        return f"❌ 清空失败: {str(e)}", []
+        return f"❌ 清空失败: {str(e)}", [], create_image_dropdown([])
+
+def refresh_images(image_service):
+    """刷新图片列表和下拉选项"""
+    images_data = get_all_images_list(image_service)
+    choices = get_image_choices(images_data)
+    
+    # 添加调试信息
+    print(f"刷新下拉列表选项: {len(choices)} 项")
+    
+    # 使用封装的函数创建下拉列表
+    return images_data, create_image_dropdown(choices)
 
 def build_image_tab(image_service):
     """构建图片检索页面"""
@@ -362,6 +440,9 @@ def build_image_tab(image_service):
                     with gr.Column(scale=1):
                         gr.Markdown("#### 图片操作")
                         
+                        # 添加下拉多选列表
+                        delete_images_dropdown = create_image_dropdown([])
+                        
                         delete_btn = gr.Button("🗑️ 删除选中图片", variant="stop")
                         clear_all_btn = gr.Button("🗑️ 清空所有图片", variant="stop")
                         
@@ -377,7 +458,7 @@ def build_image_tab(image_service):
         upload_btn.click(
             fn=lambda img, desc, tags: upload_and_add_image(image_service, img, desc, tags),
             inputs=[upload_image, image_description, image_tags],
-            outputs=[upload_status, image_preview, images_list]
+            outputs=[upload_status, image_preview, images_list, delete_images_dropdown]
         )
         
         # 图搜图
@@ -402,21 +483,21 @@ def build_image_tab(image_service):
         
         # 刷新图片列表
         refresh_list_btn.click(
-            fn=lambda: get_all_images_list(image_service),
-            outputs=images_list
+            fn=lambda: refresh_images(image_service),
+            outputs=[images_list, delete_images_dropdown]
         )
         
         # 删除图片
         delete_btn.click(
-            fn=lambda data: delete_selected_image(image_service, data),
-            inputs=images_list,
-            outputs=[operation_status, images_list]
+            fn=lambda ids: delete_images_by_ids(image_service, ids),
+            inputs=[delete_images_dropdown],
+            outputs=[operation_status, images_list, delete_images_dropdown]
         )
         
         # 清空所有图片
         clear_all_btn.click(
             fn=lambda: clear_all_images(image_service),
-            outputs=[operation_status, images_list]
+            outputs=[operation_status, images_list, delete_images_dropdown]
         )
         
         # 页面加载时自动刷新统计和列表
@@ -426,8 +507,8 @@ def build_image_tab(image_service):
         )
         
         image_tab.load(
-            fn=lambda: get_all_images_list(image_service),
-            outputs=images_list
+            fn=lambda: refresh_images(image_service),
+            outputs=[images_list, delete_images_dropdown]
         )
     
     return image_tab

@@ -258,7 +258,6 @@ class RAGService:
             context_parts.append(f"文档{i} (ID: {doc_id}, 相关度: {score:.4f}):\n{content}")
         
         # 2. 知识图谱补充信息
-        # 2. 知识图谱补充信息
         try:
             if hasattr(self.index_service, 'kg_retrieval_service'):
                 kg = self.index_service.kg_retrieval_service.knowledge_graph
@@ -498,7 +497,26 @@ class RAGService:
                         # 取前5条文档，确保包含核心定义文档
                         obs_parts = []
                         for i, (doc_id, score, content) in enumerate(docs[:5], 1):
-                            snippet = content[:300]  # 稍微缩短片段长度以容纳更多文档
+                            # 智能截断：保留文档开头和检索原因信息
+                            reason_info = ""
+                            main_content = content
+                            
+                            # 检查是否包含检索原因信息
+                            if "[检索原因:" in content:
+                                parts = content.split("[检索原因:", 1)
+                                main_content = parts[0]
+                                reason_info = "[检索原因:" + parts[1]
+                            
+                            # 截断主要内容，但保留检索原因
+                            if len(main_content) > 300:
+                                snippet = main_content[:300] + "..."
+                            else:
+                                snippet = main_content
+                                
+                            # 添加检索原因信息
+                            if reason_info:
+                                snippet += "\n" + reason_info
+                                
                             obs_parts.append(f"[{i}] id={doc_id} score={score:.4f} snippet={snippet}")
                         observation = "\n".join(obs_parts)
                     observations.append(observation)

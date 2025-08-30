@@ -234,23 +234,6 @@ def build_rag_tab(index_service):
             print(f"🔧 [RAG-Query] API类型: {selected_rag_service.api_type}")
             print(f"🧠 [RAG-Query] 知识图谱增强: {kg_enabled_flag}, 权重: {kg_weight}")
             
-            # 临时修改检索方法以支持知识图谱参数
-            original_retrieve = selected_rag_service.retrieve_documents
-            def enhanced_retrieve(query, top_k, use_kg=None, kg_weight_param=None, **kwargs):
-                # 使用界面设置的参数，如果调用时没有指定的话
-                final_use_kg = use_kg if use_kg is not None else kg_enabled_flag
-                final_kg_weight = kg_weight_param if kg_weight_param is not None else kg_weight
-                
-                # 如果RAG服务支持知识图谱增强，使用增强方法
-                if hasattr(selected_rag_service, 'retrieve_documents_with_kg') and final_use_kg:
-                    return selected_rag_service.retrieve_documents_with_kg(
-                        query, top_k, use_kg=final_use_kg, kg_weight=final_kg_weight
-                    )
-                else:
-                    # 否则使用传统检索方法，但要调用原始方法并传递所有参数
-                    return original_retrieve(query, top_k, use_kg=final_use_kg, kg_weight=final_kg_weight)
-            selected_rag_service.retrieve_documents = enhanced_retrieve
-            
             # 执行RAG查询（带开关）
             result = selected_rag_service.rag_query(
                 query=query,
@@ -261,9 +244,6 @@ def build_rag_tab(index_service):
                 use_kg=kg_enabled_flag,
                 kg_weight=kg_weight
             )
-            
-            # 恢复原始方法
-            selected_rag_service.retrieve_documents = original_retrieve
             
             # 构建检索结果表格
             retrieved_table = []

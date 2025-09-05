@@ -129,6 +129,9 @@ class MCPClientManager:
                 return {"content": str(result.content), "type": "text"}
             elif isinstance(result, (dict, list, str, int, float, bool)):
                 return result
+            elif isinstance(result, tuple) and len(result) == 2 and isinstance(result[1], dict):
+                # 如果结果是元组 ([TextContent对象], 字典)，直接返回第二个元素（字典）
+                return result[1]
             else:
                 # 其他类型，转换为字符串
                 return {"content": str(result), "type": "unknown"}
@@ -230,8 +233,43 @@ class MCPClientManager:
             raise Exception("统一MCP服务器未连接")
         
         try:
-            tools = await client.get_tools()
-            return tools
+            tools_dict = await client.get_tools()
+            # FastMCP返回的是dict[str, Tool]格式，需要转换为列表
+            # 将工具列表统一转换为标准格式的列表
+            tools_list = []
+            for tool_name, tool_obj in tools_dict.items():
+                # 提取工具基本信息
+                tool_info = {
+                    'name': tool_name,
+                    'description': getattr(tool_obj, 'description', '工具描述') if hasattr(tool_obj, 'description') else '工具描述'
+                }
+                
+                # 尝试获取参数信息（输入）
+                input_schema = {}
+                if hasattr(tool_obj, 'parameters'):
+                    params = tool_obj.parameters
+                    if isinstance(params, dict):
+                        input_schema = params
+                
+                # 尝试获取返回值信息（输出）
+                output_schema = {}
+                if hasattr(tool_obj, 'returns'):
+                    returns = tool_obj.returns
+                    if isinstance(returns, dict):
+                        output_schema = returns
+                elif hasattr(tool_obj, 'return_type'):
+                    # 有些工具可能使用return_type而不是returns
+                    return_type = tool_obj.return_type
+                    if return_type:
+                        output_schema = {'type': str(return_type)}
+                
+                # 添加参数信息
+                tool_info['inputSchema'] = input_schema
+                tool_info['outputSchema'] = output_schema
+                
+                # 添加到工具列表
+                tools_list.append(tool_info)
+            return tools_list
         except Exception as e:
             raise Exception(f"获取工具列表失败: {e}")
     
@@ -242,8 +280,17 @@ class MCPClientManager:
             raise Exception("统一MCP服务器未连接")
         
         try:
-            resources = await client.get_resources()
-            return resources
+            resources_dict = await client.get_resources()
+            # FastMCP返回的是dict[str, Resource]格式，需要转换为列表
+            resources_list = []
+            for name, resource in resources_dict.items():
+                resource_info = {
+                    "name": name,
+                    "description": getattr(resource, 'description', f'资源: {name}'),
+                    "uri": resource.uri
+                }
+                resources_list.append(resource_info)
+            return resources_list
         except Exception as e:
             raise Exception(f"获取资源列表失败: {e}")
     

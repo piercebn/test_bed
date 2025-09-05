@@ -244,18 +244,44 @@ class DynamicMCPServer:
                     }
                 
                 # 执行检索
+                print(f"正在执行检索: {query}")
                 results = self.index_service.search(query, top_k)
                 documents = []
                 
-                for doc in results.get("documents", []):
-                    doc_info = {
-                        "content": doc.get("content", ""),
-                        "score": doc.get("score", 0.0)
+                # 检查结果类型并适当处理
+                if isinstance(results, list):
+                    # 处理列表格式的结果 [(doc_id, score, summary), ...]
+                    for doc_id, score, summary in results:
+                        doc_info = {
+                            "id": doc_id,
+                            "content": summary,
+                            "score": score
+                        }
+                        if include_metadata:
+                            doc_info["metadata"] = {"doc_id": doc_id}
+                        documents.append(doc_info)
+                elif isinstance(results, dict) and "documents" in results:
+                    # 处理字典格式的结果 {"documents": [...], ...}
+                    for doc in results.get("documents", []):
+                        doc_info = {
+                            "content": doc.get("content", ""),
+                            "score": doc.get("score", 0.0)
+                        }
+                        if include_metadata:
+                            doc_info["metadata"] = doc.get("metadata", {})
+                        documents.append(doc_info)
+                else:
+                    # 兜底处理
+                    observation["result"] = f"检索结果格式不支持: {type(results)}"
+                    return {
+                        "status": "error",
+                        "observation": observation,
+                        "error": f"检索结果格式不支持: {type(results)}",
+                        "query": query,
+                        "documents": [],
+                        "total_found": 0
                     }
-                    if include_metadata:
-                        doc_info["metadata"] = doc.get("metadata", {})
-                    documents.append(doc_info)
-                
+
                 observation["result"] = "检索完成"
                 observation["documents"] = documents
                 observation["total_found"] = len(documents)
@@ -269,7 +295,7 @@ class DynamicMCPServer:
                     "source": "dynamic_mcp_server",
                     "search_metadata": {
                         "query_time": "real_time",
-                        "index_size": results.get("total_documents", 0)
+                        "index_size": results.get("total_documents", 0) if isinstance(results, dict) else 0
                     }
                 }
             except Exception as e:

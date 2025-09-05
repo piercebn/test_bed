@@ -198,6 +198,7 @@ def create_smart_agent_demo():
                 
                 llm_response = response.choices[0].message.content.strip()
                 selection_result = json.loads(llm_response)
+                print(f"LLM工具选择结果: {selection_result}")
                 selected_tool_names = selection_result.get("selected_tools", [])
                 
                 # 根据LLM选择的工具名称构建工具信息
@@ -576,6 +577,29 @@ def create_smart_agent_demo():
         except Exception as e:
             return f"❌ 阶段3执行异常: {str(e)}"
     
+    def extract_observation_from_tool_result(result):
+        """从FastMCP工具返回结果中提取observation"""
+        try:
+            print(f"提取observation，结果类型: {type(result)}")
+            
+            # 如果结果是字典且包含observation字段
+            if isinstance(result, dict) and 'observation' in result:
+                return result['observation']
+            
+            # 兜底：返回一个基本的observation
+            print(f"无法从结果中提取observation: {result}")
+            return {
+                "result": "无法解析工具返回结果",
+                "tool": "unknown"
+            }
+        
+        except Exception as e:
+            print(f"提取observation异常: {e}")
+            return {
+                "result": f"提取失败: {str(e)}",
+                "tool": "unknown"
+            }
+
     def execute_stage_4_context_update(user_intent: str) -> str:
         """执行阶段4: 上下文更新"""
         if not user_intent.strip():
@@ -603,12 +627,17 @@ def create_smart_agent_demo():
             reasoning = ""
             action = ""
             observation = ""
+            params = {}
             if llm_response:
                 try:
                     obj = json.loads(llm_response)
                     reasoning = str(obj.get("reasoning", "")).strip()
                     action = str(obj.get("action", "")).strip()
-                    observation = str(obj.get("observation", "")).strip()
+                    observation: str = str(obj.get("observation", "")).strip()
+                    # params为obj中的其他字段
+                    for k, v in obj.items():
+                        if k not in ["reasoning", "action", "observation"]:
+                            params[k] = v
                 except Exception:
                     pass
             if not reasoning and not action:
@@ -623,6 +652,23 @@ def create_smart_agent_demo():
                     if ans:
                         observation = ans.group(1).strip()
                         action = "final_answer"
+
+            # 2.1）如果action不是final_answer，则为指定的工具名称，则需要调用工具API
+            if action and action.lower() != "final_answer":
+                # 调用mcp工具
+                try:
+                    loop = asyncio.new_event_loop()
+                    asyncio.set_event_loop(loop)
+                    try:
+                        print(f"调用MCP工具: {action}")
+                        print(f"参数: {params}")
+                        result = loop.run_until_complete(mcp_manager.call_tool(action, params))
+                        print(f"工具返回: {result}")
+                        observation = extract_observation_from_tool_result(result)
+                    finally:
+                        loop.close()
+                except Exception as e:
+                        print(f"调用MCP工具失败: {e}")
 
             # 3) 写入TAO到MCP历史
             try:
